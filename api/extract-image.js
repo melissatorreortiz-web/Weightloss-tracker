@@ -24,44 +24,59 @@ export default async function handler(req, res) {
   };
   const prompt = prompts[type] || prompts.macros;
 
-  try {
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: mimeType || 'image/jpeg', data: image } },
-            ],
-          }],
-          generationConfig: { response_mime_type: 'application/json' },
-        }),
-      }
-    );
+  // Modelos en orden de preferencia: si Google retira uno, se usa el siguiente.
+  const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest')
+    .split(',').map(m => m.trim()).filter(Boolean);
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      return res.status(502).json({ ok: false, error: 'Gemini error (' + geminiRes.status + '): ' + errText.slice(0, 300) });
+  const body = JSON.stringify({
+    contents: [{
+      parts: [
+        { text: prompt },
+        { inline_data: { mime_type: mimeType || 'image/jpeg', data: image } },
+      ],
+    }],
+    generationConfig: { response_mime_type: 'application/json' },
+  });
+
+  try {
+    let geminiRes = null;
+    let lastErr = '';
+    for (const model of MODELS) {
+      geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body }
+      );
+      if (geminiRes.ok) break;
+      lastErr = `${model} -> ${geminiRes.status}: ${(await geminiRes.text()).slice(0, 300)}`;
+      console.error('[extract-image]', lastErr);
+      // Solo probamos el siguiente modelo si este no existe o fue retirado.
+      if (![404, 400].includes(geminiRes.status)) break;
+      geminiRes = null;
+    }
+
+    if (!geminiRes || !geminiRes.ok) {
+      return res.status(502).json({ ok: false, error: 'Gemini error: ' + lastErr });
     }
 
     const data = await geminiRes.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.filter(p => p.text && !p.thought).map(p => p.text).join('');
     if (!text) {
+      console.error('[extract-image] Respuesta vacía:', JSON.stringify(data).slice(0, 500));
       return res.status(502).json({ ok: false, error: 'No se pudo leer el archivo' });
     }
 
     let parsed;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
     } catch (e) {
+      console.error('[extract-image] JSON inválido:', text.slice(0, 300));
       return res.status(502).json({ ok: false, error: 'Respuesta no interpretable' });
     }
 
     return res.status(200).json({ ok: true, data: parsed });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: 'Error al procesar el archivo' });
+    console.error('[extract-image]', err);
+    return res.status(500).json({ ok: false, error: 'Error al procesar el archivo: ' + (err?.message || err) });
   }
 }
