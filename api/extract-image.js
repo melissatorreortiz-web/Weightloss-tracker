@@ -35,7 +35,7 @@ export default async function handler(req, res) {
         { inline_data: { mime_type: mimeType || 'image/jpeg', data: image } },
       ],
     }],
-    generationConfig: { response_mime_type: 'application/json' },
+    generationConfig: { response_mime_type: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
   });
 
   try {
