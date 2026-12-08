@@ -25,7 +25,7 @@ export default async function handler(req, res) {
   const prompt = prompts[type] || prompts.macros;
 
   // Modelos en orden de preferencia: si Google retira uno, se usa el siguiente.
-  const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest')
+  const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.8-flash,gemini-flash-latest')
     .split(',').map(m => m.trim()).filter(Boolean);
 
   const body = JSON.stringify({
@@ -42,15 +42,15 @@ export default async function handler(req, res) {
     let geminiRes = null;
     let lastErr = '';
     for (const model of MODELS) {
-      geminiRes = await fetch(
+      try { geminiRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body }
-      );
+        { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body, signal: AbortSignal.timeout(20000) }
+      ); } catch (e) { lastErr = `${model} -> sin respuesta en 20 s`; console.error('[extract-image]', lastErr); geminiRes = null; continue; }
       if (geminiRes.ok) break;
       lastErr = `${model} -> ${geminiRes.status}: ${(await geminiRes.text()).slice(0, 300)}`;
       console.error('[extract-image]', lastErr);
-      // Solo probamos el siguiente modelo si este no existe o fue retirado.
-      if (![404, 400].includes(geminiRes.status)) break;
+      // Probamos el siguiente modelo si este no existe, fue retirado o está saturado.
+      if (![400, 404, 429, 500, 503].includes(geminiRes.status)) break;
       geminiRes = null;
     }
 
